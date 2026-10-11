@@ -9,6 +9,7 @@
 
 import { serviceClient, authorize, tryRef, recentRefs, logVerseUse } from "../_shared/auth.ts";
 import { generateVerseRefs } from "../_shared/gemini.ts";
+import { verseView, type Ref } from "../_shared/chapter.ts";
 import { sendVerseMessage } from "./delivery.ts";
 
 const FALLBACK_REFS = [
@@ -17,18 +18,16 @@ const FALLBACK_REFS = [
   { book: 40, chapter: 11, verse: 28 },
 ];
 
-function esc(s: string): string {
-  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-}
-
 // Last-resort rotation (same 12h window the app uses), honoring an admin override.
-async function resolveDailyVerse(supabase: ReturnType<typeof serviceClient>): Promise<{ ref: string; text: string } | null> {
+async function resolveDailyVerse(
+  supabase: ReturnType<typeof serviceClient>,
+): Promise<{ ref: string; text: string; at: Ref } | null> {
   const windowIndex = Math.floor(Date.now() / (12 * 3600 * 1000));
   const { data: ov } = await supabase
     .from("daily_verse_override").select("book, chapter, verse, window_index").maybeSingle();
   if (ov && ov.window_index === windowIndex) {
     const v = await tryRef(ov.book, ov.chapter, ov.verse);
-    if (v) return v;
+    if (v) return { ...v, at: { book: ov.book, chapter: ov.chapter, verse: ov.verse } };
   }
   const addis = new Date(Date.now() + 3 * 3600 * 1000);
   const date = addis.toISOString().slice(0, 10);
@@ -37,7 +36,7 @@ async function resolveDailyVerse(supabase: ReturnType<typeof serviceClient>): Pr
   for (let offset = 0; offset < refs.length; offset++) {
     const pick = refs[(windowIndex + offset) % refs.length];
     const v = await tryRef(pick.book, pick.chapter, pick.verse);
-    if (v) return v;
+    if (v) return { ...v, at: { book: pick.book, chapter: pick.chapter, verse: pick.verse } };
   }
   return null;
 }
@@ -130,7 +129,9 @@ export async function handler(req: Request): Promise<Response> {
 
     let queueId: number | null = null;
     let resolved: { ref: string; text: string } | null = null;
-    let usedRef: { book: number; chapter: number; verse: number } | null = null;
+    let usedRef: Ref | null = null;
+    // The verse's own reference, for the "Read full chapter" button.
+    let viewRef: Ref | null = null;
 
     if (body.book && body.chapter && body.verse) {
       // "Send now" a specific verse (admin).
@@ -162,40 +163,24 @@ export async function handler(req: Request): Promise<Response> {
           }
         } catch (_) { /* fall through */ }
       }
-      // Last resort: rotation pick.
-      if (!resolved) resolved = await resolveDailyVerse(supabase);
+      // Last resort: rotation pick (not logged — it isn't from the queue or AI).
+      if (!resolved) {
+        const rotation = await resolveDailyVerse(supabase);
+        if (rotation) {
+          resolved = rotation;
+          viewRef = rotation.at;
+        }
+      }
     }
 
     if (!resolved) return Response.json({ error: "No verse could be loaded" }, { status: 503 });
 
+    viewRef ??= usedRef;
+    if (!viewRef) return Response.json({ error: "No verse could be loaded" }, { status: 503 });
     const username = await getBotUsername(token);
-    const botLink = username ? `https://t.me/${username}` : "";
+    const view = verseView(viewRef, resolved.ref, resolved.text, username);
 
-    // Footer credits the bot so forwarded/shared verses always point back to it —
-    // a single clickable name (no separate @username).
-    const footer = botLink
-      ? `\n\n<a href="${botLink}">የዕለቱ ቃል</a>`
-      : "";
-    const message = `📖 <b>${esc(resolved.ref)}</b>\n\n${esc(resolved.text)}${footer}`;
-
-    // "Share verse" button → Telegram's native share sheet, prefilled with the
-    // verse text + a link to the bot, so recipients can join with one tap.
-    // Cap the ENCODED length — Amharic percent-encodes at ~9 bytes/char and
-    // Telegram rejects reply markup over a few KB ("reply markup is too long").
-    let shareText = `📖 ${resolved.ref}\n\n${resolved.text}`;
-    let encodedShare = encodeURIComponent(shareText);
-    if (encodedShare.length > 3000) {
-      shareText = shareText.slice(0, Math.floor((shareText.length * 3000) / encodedShare.length) - 1) + "…";
-      encodedShare = encodeURIComponent(shareText);
-    }
-    const shareUrl =
-      `https://t.me/share/url?url=${encodeURIComponent(botLink || "https://t.me")}` +
-      `&text=${encodedShare}`;
-    const replyMarkup = username
-      ? { inline_keyboard: [[{ text: "📤 Share verse", url: shareUrl }]] }
-      : undefined;
-
-    const result = await sendToSubscribers(supabase, token, message, replyMarkup, test);
+    const result = await sendToSubscribers(supabase, token, view.text, view.reply_markup, test);
     // A verse that reached anyone is spent. Keeping it queued after a partial
     // delivery would resend it tomorrow to everyone who already has it — and one
     // chat that fails every day would pin it at the top of the queue for good.

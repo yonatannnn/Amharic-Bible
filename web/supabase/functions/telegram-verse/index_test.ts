@@ -77,6 +77,9 @@ Deno.test("test sends only to @lijaleme without queue/history mutations", async 
   assert(result.body.shareButtonOmitted === 0, "normal send should retain its button");
   const sends = result.calls.filter((c) => c.url.endsWith("/sendMessage"));
   assert(sends.length === 1 && sends[0].body.chat_id === 749661969, "wrong test recipient");
+  // deno-lint-ignore no-explicit-any
+  const buttons = (sends[0].body.reply_markup as any).inline_keyboard.flat();
+  assert(buttons[0].callback_data === "c:62:3:17:0", "Read full chapter button missing");
   assert(!result.calls.some((c) => c.url.includes("/rest/") && c.method !== "GET"), "test mutated database");
 });
 

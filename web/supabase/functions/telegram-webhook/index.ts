@@ -1,5 +1,6 @@
 // Telegram bot webhook: subscribes/unsubscribes users who message the bot,
-// and answers /today with the verse the daily broadcast last sent.
+// answers /today with the verse the daily broadcast last sent, and handles the
+// "Read full chapter" / page / "Show verse only" buttons by editing the message.
 //
 // Deploy:  supabase functions deploy telegram-webhook --no-verify-jwt
 // Secrets: TELEGRAM_BOT_TOKEN, TELEGRAM_WEBHOOK_SECRET
@@ -7,9 +8,48 @@
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { tryRef } from "../_shared/auth.ts";
+import { bookTitle, chapterView, fetchBook, parseCallback, verseView } from "../_shared/chapter.ts";
 
-function esc(s: string): string {
-  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+// deno-lint-ignore no-explicit-any
+async function telegram(token: string, method: string, body: any) {
+  await fetch(`https://api.telegram.org/bot${token}/${method}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
+// A button tap: swap the tapped message between the verse and its chapter.
+// deno-lint-ignore no-explicit-any
+async function onButton(token: string, query: any) {
+  const parsed = parseCallback(query.data ?? "");
+  const message = query.message;
+  // Always answer, or the button keeps spinning on the user's screen.
+  if (!parsed || !message) {
+    await telegram(token, "answerCallbackQuery", { callback_query_id: query.id });
+    return;
+  }
+  const { kind, ref, page } = parsed;
+  const [b, botUser] = await Promise.all([fetchBook(ref.book), getBotUsername(token)]);
+  const text = b?.chapters?.[ref.chapter - 1]?.verses?.[ref.verse - 1];
+  const view = !b || !text ? null : kind === "c"
+    ? chapterView(ref, b, botUser, page)
+    : verseView(ref, `${bookTitle(b, ref.book)} ${ref.chapter}:${ref.verse}`, text, botUser);
+  await telegram(token, "answerCallbackQuery", {
+    callback_query_id: query.id,
+    ...(view ? {} : { text: "Couldn't load the chapter — try again in a moment 🙏" }),
+  });
+  if (!view) return;
+  // Tapping the current page number re-sends identical text; Telegram rejects
+  // that as "message is not modified", which is harmless.
+  await telegram(token, "editMessageText", {
+    chat_id: message.chat.id,
+    message_id: message.message_id,
+    text: view.text,
+    parse_mode: "HTML",
+    disable_web_page_preview: true,
+    reply_markup: view.reply_markup,
+  });
 }
 
 // deno-lint-ignore no-explicit-any
@@ -45,6 +85,10 @@ Deno.serve(async (req) => {
   }
   try {
     const update = await req.json();
+    if (update.callback_query) {
+      await onButton(Deno.env.get("TELEGRAM_BOT_TOKEN")!, update.callback_query);
+      return new Response("ok");
+    }
     const msg = update.message ?? update.channel_post;
     if (!msg?.chat) return new Response("ok");
 
@@ -68,23 +112,8 @@ Deno.serve(async (req) => {
         await reply(token, chat.id, "Today's verse isn't out yet — check back soon 🙏");
         return new Response("ok");
       }
-      const botUser = await getBotUsername(token);
-      const botLink = botUser ? `https://t.me/${botUser}` : "";
-      const footer = botLink ? `\n\n<a href="${botLink}">የዕለቱ ቃል</a>` : "";
-      // Same cap as telegram-verse: long Amharic text overflows reply markup.
-      let shareText = `📖 ${v.ref}\n\n${v.text}`;
-      let encodedShare = encodeURIComponent(shareText);
-      if (encodedShare.length > 3000) {
-        shareText = shareText.slice(0, Math.floor((shareText.length * 3000) / encodedShare.length) - 1) + "…";
-        encodedShare = encodeURIComponent(shareText);
-      }
-      const shareUrl =
-        `https://t.me/share/url?url=${encodeURIComponent(botLink || "https://t.me")}` +
-        `&text=${encodedShare}`;
-      const replyMarkup = botUser
-        ? { inline_keyboard: [[{ text: "📤 Share verse", url: shareUrl }]] }
-        : undefined;
-      await reply(token, chat.id, `📖 <b>${esc(v.ref)}</b>\n\n${esc(v.text)}${footer}`, replyMarkup);
+      const view = verseView(last!, v.ref, v.text, await getBotUsername(token));
+      await reply(token, chat.id, view.text, view.reply_markup);
     } else if (text === "/stop" || text === "/unsubscribe") {
       await supabase.from("telegram_subscribers").update({ active: false }).eq("chat_id", chat.id);
       await reply(token, chat.id, "Unsubscribed 🙏 Send /start anytime to get the verses again.");
