@@ -10,7 +10,10 @@
  */
 import { getChapter, type Chapter } from "@/lib/bible";
 import { BOOK_IDS, BOOK_NAMES } from "@/lib/bibleCanon";
-import { todayInAddis, ethiopianLabel, type EthiopianDate } from "@/lib/ethiopic";
+import {
+  todayInAddis, ethiopianLabel, ethiopianToJDN, jdnToEthiopian, jdnToGregorianYear, fasikaJDN,
+  type EthiopianDate,
+} from "@/lib/ethiopic";
 import GITSAWE_DATA from "../../public/gitsawe/gitsawe.json";
 
 export type Ref = {
@@ -33,6 +36,22 @@ export type GitsaweDay = {
   qidase: Record<QidaseSlot, Ref[]>;
   evening: Ref[];
   sinksar: { i: number; title: string }[];
+  /** The printed book's title for the day ("ጽዮን ወተዝካረ …"). */
+  title?: string;
+  anaphoraName?: string;
+};
+
+/**
+ * A reading that moves with ፋሲካ or the ጾመ ነቢያት Sundays and replaces the
+ * fixed day's Qidase set: `rule.fasika` is days from ፋሲካ; `rule.advent` is
+ * weeks after the Sunday on ታኅሣሥ 7–13 (ስብከት). Built by gitsawe/store.mjs.
+ */
+type Movable = {
+  id: string;
+  title: string;
+  rule: { fasika?: number; advent?: number };
+  qidase: Partial<Record<QidaseSlot, Ref[]>>;
+  anaphoraName?: string;
 };
 
 /** A reference with its Amharic book name and (optionally) its text. */
@@ -66,7 +85,28 @@ export const SLOT_LABELS: Record<QidaseSlot, string> = {
 // Safe for bundle size: this module is only ever imported by server code, and
 // GitsaweCard takes its types with `import type`, which is erased.
 
-const days = (GITSAWE_DATA as unknown as { days: Record<string, GitsaweDay> }).days;
+const DATA = GITSAWE_DATA as unknown as { days: Record<string, GitsaweDay>; movable?: Movable[] };
+const days = DATA.days;
+const MOVABLE = DATA.movable ?? [];
+
+/**
+ * The movable reading for a day, if one replaces the fixed table.
+ * Mirrors movableFor in supabase/functions/_shared/gitsawe.ts.
+ */
+export function movableFor(date: EthiopianDate): Movable | null {
+  if (!date.year) return null;
+  const jdn = ethiopianToJDN(date);
+  const offset = jdn - fasikaJDN(jdnToGregorianYear(jdn));
+  const byFasika = MOVABLE.find((m) => m.rule.fasika === offset);
+  if (byFasika) return byFasika;
+  if ((jdn + 1) % 7 !== 0) return null; // only Sundays below
+  for (const m of MOVABLE) {
+    if (m.rule.advent == null) continue;
+    const e = jdnToEthiopian(jdn - 7 * m.rule.advent);
+    if (e.month === 4 && e.day >= 7 && e.day <= 13) return m;
+  }
+  return null;
+}
 
 const key = (e: { month: number; day: number }) =>
   `${String(e.month).padStart(2, "0")}-${String(e.day).padStart(2, "0")}`;
@@ -128,7 +168,12 @@ export async function resolveRef(ref: Ref, withText = false): Promise<ResolvedRe
 export type TodaysGitsawe = {
   date: EthiopianDate;
   dateLabel: string;
+  /** The book's title for the fixed day. */
+  title: string | null;
+  /** Set when a movable reading (ዐቢይ ጾም, ትንሣኤ, ስብከት …) set the Qidase. */
+  feast: string | null;
   anaphora: number | null;
+  anaphoraName: string | null;
   gospel: ResolvedRef | null;
   qidase: { slot: QidaseSlot; label: string; refs: ResolvedRef[] }[];
   morning: ResolvedRef[];
@@ -146,10 +191,16 @@ export async function getTodaysGitsawe(when?: EthiopianDate): Promise<TodaysGits
   const day = days[key(date)];
   if (!day) return null;
 
+  // A movable reading replaces the whole Qidase set; the fixed day still
+  // supplies its title and ስንክሳር (commemorations do not move).
+  const movable = movableFor(date);
+  const set = movable?.qidase.gospel?.length ? movable.qidase : day.qidase;
+  const moved = set !== day.qidase;
+
   // Every reading carries its text, as on the mobile card.
   const qidase = [];
   for (const slot of SLOT_ORDER) {
-    const refs = day.qidase[slot] ?? [];
+    const refs = set[slot] ?? [];
     if (!refs.length) continue;
     const resolved = (await Promise.all(refs.map((r) => resolveRef(r, true)))).filter(
       (r): r is ResolvedRef => r !== null,
@@ -166,7 +217,10 @@ export async function getTodaysGitsawe(when?: EthiopianDate): Promise<TodaysGits
   return {
     date,
     dateLabel: ethiopianLabel(date),
-    anaphora: day.anaphora,
+    title: day.title ?? null,
+    feast: moved ? movable!.title : null,
+    anaphora: moved ? null : day.anaphora,
+    anaphoraName: (moved ? movable!.anaphoraName : day.anaphoraName) ?? null,
     gospel,
     qidase,
     morning: await shallow(day.morning),

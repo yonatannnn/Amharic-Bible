@@ -69,7 +69,14 @@ class QidaseGroup {
 class TodaysGitsawe {
   final EthiopianDate date;
   final String dateLabel;
+
+  /// The printed book's title for the day ("ጽዮን ወተዝካረ …").
+  final String? title;
+
+  /// Set when a movable reading (ዐቢይ ጾም, ትንሣኤ, ስብከት …) set the Qidase.
+  final String? feast;
   final int? anaphora;
+  final String? anaphoraName;
   final ResolvedRef? gospel;
   final List<QidaseGroup> qidase; // excludes the gospel
   final List<ResolvedRef> morning;
@@ -79,7 +86,10 @@ class TodaysGitsawe {
   TodaysGitsawe({
     required this.date,
     required this.dateLabel,
+    this.title,
+    this.feast,
     required this.anaphora,
+    this.anaphoraName,
     required this.gospel,
     required this.qidase,
     required this.morning,
@@ -107,13 +117,38 @@ class GitsaweService {
   static final GitsaweService instance = GitsaweService._();
 
   Map<String, dynamic>? _days;
+  List<Map<String, dynamic>> _movable = const [];
 
   Future<Map<String, dynamic>> _load() async {
     if (_days != null) return _days!;
     final raw = await rootBundle.loadString('assets/gitsawe/gitsawe.json');
     final doc = (jsonDecode(raw) as Map).cast<String, dynamic>();
+    _movable = [
+      for (final m in ((doc['movable'] as List?) ?? const []))
+        (m as Map).cast<String, dynamic>()
+    ];
     _days = (doc['days'] as Map).cast<String, dynamic>();
     return _days!;
+  }
+
+  /// The movable reading that replaces the fixed table on [date], if any:
+  /// `rule.fasika` = days from ፋሲካ; `rule.advent` = weeks after the Sunday on
+  /// ታኅሣሥ 7–13 (ስብከት). Mirrors movableFor in web/src/lib/gitsawe.ts.
+  Map<String, dynamic>? movableFor(EthiopianDate date) {
+    if (date.year == 0) return null;
+    final jdn = ethiopianToJDN(date);
+    final offset = jdn - fasikaJDN(jdnToGregorianYear(jdn));
+    for (final m in _movable) {
+      if ((m['rule'] as Map)['fasika'] == offset) return m;
+    }
+    if ((jdn + 1) % 7 != 0) return null; // only Sundays below
+    for (final m in _movable) {
+      final w = (m['rule'] as Map)['advent'] as num?;
+      if (w == null) continue;
+      final e = jdnToEthiopian(jdn - 7 * w.toInt());
+      if (e.month == 4 && e.day >= 7 && e.day <= 13) return m;
+    }
+    return null;
   }
 
   String _label(GitsaweRef r, String bookName, List<String>? verses, int? firstN) {
@@ -193,7 +228,12 @@ class GitsaweService {
     final j = days[date.key];
     if (j == null) return null;
     final day = (j as Map).cast<String, dynamic>();
-    final qid = (day['qidase'] as Map).cast<String, dynamic>();
+    // A movable reading replaces the whole Qidase set; the fixed day still
+    // supplies its title and ስንክሳር (commemorations do not move).
+    final movable = movableFor(date);
+    final movedQid = (movable?['qidase'] as Map?)?.cast<String, dynamic>();
+    final moved = ((movedQid?['gospel'] as List?) ?? const []).isNotEmpty;
+    final qid = moved ? movedQid! : (day['qidase'] as Map).cast<String, dynamic>();
 
     final groups = <QidaseGroup>[];
     for (final slot in _slotOrder) {
@@ -205,7 +245,10 @@ class GitsaweService {
     return TodaysGitsawe(
       date: date,
       dateLabel: date.label,
-      anaphora: (day['anaphora'] as num?)?.toInt(),
+      title: day['title'] as String?,
+      feast: moved ? movable!['title'] as String? : null,
+      anaphora: moved ? null : (day['anaphora'] as num?)?.toInt(),
+      anaphoraName: (moved ? movable!['anaphoraName'] : day['anaphoraName']) as String?,
       gospel: gospelGroup?.refs.firstOrNull,
       qidase: groups,
       morning: await _resolveAll((day['morning'] as List?) ?? const []),

@@ -28,12 +28,72 @@ function gregorianToJDN(year: number, month: number, day: number): number {
 }
 
 export function gregorianToEthiopian(y: number, m: number, d: number): EthiopianDate {
-  const jdn = gregorianToJDN(y, m, d);
+  return jdnToEthiopian(gregorianToJDN(y, m, d));
+}
+
+export function ethiopianToJDN(e: EthiopianDate): number {
+  return JD_EPOCH_AMETE_MIHRET + 365 * e.year + Math.floor(e.year / 4)
+       + 30 * e.month + e.day - 31;
+}
+
+export function jdnToEthiopian(jdn: number): EthiopianDate {
   const r = (jdn - JD_EPOCH_AMETE_MIHRET) % 1461;
   const n = (r % 365) + 365 * Math.floor(r / 1460);
   const year = 4 * Math.floor((jdn - JD_EPOCH_AMETE_MIHRET) / 1461)
              + Math.floor(r / 365) - Math.floor(r / 1460);
   return { year, month: Math.floor(n / 30) + 1, day: (n % 30) + 1 };
+}
+
+/* ── the movable year: ፋሲካ and the ጾመ ነቢያት Sundays ───────────────────── */
+
+/** ፋሲካ (EOTC Easter = Julian-computus Easter) of a Gregorian year, as a JDN. */
+export function fasikaJDN(year: number): number {
+  // Meeus' Julian Easter, which the ባሕረ ሐሳብ yields too.
+  const a = year % 4, b = year % 7, c = year % 19;
+  const d = (19 * c + 15) % 30;
+  const e = (2 * a + 4 * b - d + 34) % 7;
+  const month = Math.floor((d + e + 114) / 31);
+  const day = ((d + e + 114) % 31) + 1;
+  // Julian calendar date → JDN.
+  const A = Math.floor((14 - month) / 12);
+  const Y = year + 4800 - A, M = month + 12 * A - 3;
+  return day + Math.floor((153 * M + 2) / 5) + 365 * Y + Math.floor(Y / 4) - 32083;
+}
+
+/** Gregorian year of a JDN (Fliegel–Van Flandern). */
+function jdnToGregorianYear(jdn: number): number {
+  const a = jdn + 32044;
+  const b = Math.floor((4 * a + 3) / 146097);
+  const c = a - Math.floor((146097 * b) / 4);
+  const d = Math.floor((4 * c + 3) / 1461);
+  const e = c - Math.floor((1461 * d) / 4);
+  const m = Math.floor((5 * e + 2) / 153);
+  return 100 * b + d - 4800 + Math.floor(m / 10);
+}
+
+type Movable = {
+  id: string; title: string; rule: { fasika?: number; advent?: number };
+  qidase: Record<string, any>; anaphoraName?: string;
+};
+const MOVABLE = ((GITSAWE_DATA as { movable?: Movable[] }).movable ?? []);
+
+/**
+ * The movable reading that replaces the fixed-date one on this day, if any:
+ * ነነዌ, the weekdays and Sundays of ዐቢይ ጾም, ትንሣኤ, ርክበ ካህናት, ዕርገት,
+ * ጰራቅሊጦስ (all counted from ፋሲካ), and ስብከት/ብርሃን/ኖላዊ (the Sunday on
+ * ታኅሣሥ 7–13 and the two after it).
+ */
+export function movableFor(jdn: number): Movable | null {
+  const offset = jdn - fasikaJDN(jdnToGregorianYear(jdn));
+  const byFasika = MOVABLE.find((m) => m.rule.fasika === offset);
+  if (byFasika) return byFasika;
+  if ((jdn + 1) % 7 !== 0) return null; // JDN % 7 === 6 is a Sunday
+  for (const m of MOVABLE) {
+    if (m.rule.advent == null) continue;
+    const e = jdnToEthiopian(jdn - 7 * m.rule.advent);
+    if (e.month === 4 && e.day >= 7 && e.day <= 13) return m;
+  }
+  return null;
 }
 
 /** The Addis day (UTC+3), the same boundary the app and the other cron use. */
@@ -54,6 +114,18 @@ export const geez = (n: number) =>
 
 export const ethiopianLabel = (e: EthiopianDate) =>
   `${ETHIOPIAN_MONTHS[e.month - 1]} ${geez(e.day)}`;
+
+/**
+ * "ኅዳር ፳፩ · ጽዮን …" — the date, then why the day matters: the movable
+ * feast when one set the readings, else the book's title for the day.
+ * Titles can list half a dozen saints; keep the line short.
+ */
+export function dayLine(g: { dateLabel: string; feast: string | null; title: string | null }) {
+  const what = g.feast ?? g.title;
+  if (!what) return g.dateLabel;
+  const short = what.length > 70 ? what.slice(0, what.lastIndexOf(" ", 70)) + " …" : what;
+  return `${g.dateLabel} · ${short}`;
+}
 
 /* ── the lectionary ───────────────────────────────────────────────────── */
 
@@ -128,13 +200,50 @@ async function resolve(ref: Ref, slot: string): Promise<Reading | null> {
 export type TodaysGitsawe = {
   date: EthiopianDate;
   dateLabel: string;
+  /** The book's title for the day, e.g. "ጽዮን ወተዝካረ በዓላ ለእግዝእትነ ማርያም …". */
+  title: string | null;
+  /** Set when a movable reading (Lent, ትንሣኤ, ስብከት …) replaced the fixed one. */
+  feast: string | null;
   anaphora: number | null;
+  anaphoraName: string | null;
   gospel: Reading | null;
   others: Reading[];
   sinksar: string[];
 };
 
-/** Today's readings, or null if the day is missing from the data. */
+/**
+ * A Gospel that crosses a chapter break (consecutive chapters of one book)
+ * as one reading. Anything else — the book occasionally lists a second,
+ * alternative Gospel — keeps only the first, as before.
+ */
+async function resolveAll(refs: Ref[], slot: string): Promise<Reading | null> {
+  const run = [refs[0]];
+  for (const r of refs.slice(1)) {
+    const prev = run[run.length - 1];
+    if (r.book !== prev.book || r.chapter !== prev.chapter + 1) break;
+    run.push(r);
+  }
+  const parts = (await Promise.all(run.map((r) => resolve(r, slot)))).filter(Boolean) as Reading[];
+  if (!parts.length) return null;
+  if (parts.length === 1) return parts[0];
+  const first = parts[0], last = parts[parts.length - 1];
+  const name = first.label.slice(0, first.label.lastIndexOf(" "));
+  return {
+    slot,
+    label: `${name} ${first.chapter}:${first.verses[0].n}-${last.chapter}:${last.verses[last.verses.length - 1].n}`,
+    bookNum: first.bookNum,
+    chapter: first.chapter,
+    verses: parts.flatMap((p) => p.verses),
+    text: parts.map((p) => p.text).join(" "),
+  };
+}
+
+/**
+ * The day's readings, or null if the day is missing from the data. `when`
+ * defaults to today in Addis; pass a full Ethiopian date (year included) to
+ * get that day's movable readings too — with year 0 only the fixed table is
+ * consulted.
+ */
 export async function todaysGitsawe(when?: EthiopianDate): Promise<TodaysGitsawe | null> {
   const date = when ?? todayInAddis();
   const key = `${String(date.month).padStart(2, "0")}-${String(date.day).padStart(2, "0")}`;
@@ -142,21 +251,29 @@ export async function todaysGitsawe(when?: EthiopianDate): Promise<TodaysGitsawe
     .days?.[key] as Record<string, any> | undefined;
   if (!day) return null;
 
-  const gospelRef = day.qidase?.gospel?.[0];
-  const gospel = gospelRef ? await resolve(gospelRef, "gospel") : null;
+  // A movable reading replaces the whole Qidase set for the day; the fixed
+  // day still supplies its title and ስንክሳር (the commemoration does not move).
+  const movable = date.year > 0 ? movableFor(ethiopianToJDN(date)) : null;
+  const qidase = movable?.qidase?.gospel?.length ? movable.qidase : day.qidase ?? {};
+
+  const gospel = qidase.gospel?.length ? await resolveAll(qidase.gospel, "gospel") : null;
 
   const others: Reading[] = [];
   for (const slot of ["pauline", "catholic", "acts", "misbak"]) {
-    for (const r of day.qidase?.[slot] ?? []) {
+    for (const r of qidase[slot] ?? []) {
       const got = await resolve(r, slot);
-      if (got) others.push(got);
+      // The book sometimes prints the same psalm twice (ትንሣኤ).
+      if (got && !others.some((o) => o.label === got.label)) others.push(got);
     }
   }
 
   return {
     date,
     dateLabel: ethiopianLabel(date),
-    anaphora: day.anaphora ?? null,
+    title: day.title ?? null,
+    feast: movable && qidase === movable.qidase ? movable.title : null,
+    anaphora: movable && qidase === movable.qidase ? null : day.anaphora ?? null,
+    anaphoraName: (movable && qidase === movable.qidase ? movable.anaphoraName : day.anaphoraName) ?? null,
     gospel,
     others,
     sinksar: (day.sinksar ?? []).map((s: { title: string }) => s.title),

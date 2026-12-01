@@ -4,13 +4,17 @@
 // Secrets: GITSAWE_BOT_TOKEN, CRON_SECRET
 //
 // Body {}                 → today, to every active subscriber (the cron).
-// Body {month, day}        → that Ethiopian day instead of today.
+// Body {month, day}        → that Ethiopian day's FIXED readings.
+// Body {year, month, day}  → that Ethiopian day, movable readings included.
+// Body {date: "2027-03-15"} → that Gregorian day, movable readings included.
 // Body {chat_id: 12345}    → send to ONLY that chat. Use this for testing:
 //                            everyone else should hear from the bot once a
 //                            day, at its hour, not whenever a test runs.
 
 import { serviceClient, authorize } from "../_shared/auth.ts";
-import { todaysGitsawe, SLOT_LABELS, type Verse } from "../_shared/gitsawe.ts";
+import {
+  todaysGitsawe, gregorianToEthiopian, dayLine, SLOT_LABELS, type Verse,
+} from "../_shared/gitsawe.ts";
 
 const esc = (s: string) =>
   s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -114,17 +118,19 @@ Deno.serve(async (req) => {
   const token = Deno.env.get("GITSAWE_BOT_TOKEN")!;
   try {
     const body = await req.json().catch(() => ({}));
-    const when = body.month && body.day
-      ? { year: 0, month: Number(body.month), day: Number(body.day) }
+    const iso = typeof body.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(body.date)
+      ? body.date.split("-").map(Number) : null;
+    const when = iso
+      ? gregorianToEthiopian(iso[0], iso[1], iso[2])
+      : body.month && body.day
+      ? { year: Number(body.year ?? 0), month: Number(body.month), day: Number(body.day) }
       : undefined;
 
     const g = await todaysGitsawe(when);
     if (!g?.gospel) {
-      // Three days a year (ጥቅምት ፳፭, ጥር ፯, የካቲት ፳፫) carry no Gospel in the
-      // source tables. Three others used to land here too — the parser was
-      // dropping a Gospel typeset in the misbak column; see splitCell() in
-      // gitsawe/parse.mjs. If a new day starts returning this, re-check the
-      // parser before assuming the table is blank.
+      // Every day has a Gospel since the printed ግጻዌ was merged in (the PDF
+      // tables left three blank). Landing here means the data or a Bible fetch
+      // broke — check gitsawe/parse.mjs output and the site's /bible files.
       return new Response(JSON.stringify({ sent: 0, reason: "no gospel for this day" }), {
         status: 200, headers: { "Content-Type": "application/json" },
       });
@@ -139,10 +145,11 @@ Deno.serve(async (req) => {
     const parts = chunk(numbered(g.gospel.verses));
 
     const header =
-      `📖 <b>${esc(g.gospel.label)}</b>\n<i>${esc(g.dateLabel)}</i>\n\n`;
+      `📖 <b>${esc(g.gospel.label)}</b>\n<i>${esc(dayLine(g))}</i>\n\n`;
+    const anaphora = g.anaphoraName ?? (g.anaphora != null ? `አናፎራ ${g.anaphora}` : null);
     const footer =
       (refs ? `\n\n<b>የዕለቱ ንባባት</b>\n${esc(refs)}` : "") +
-      (g.anaphora != null ? `\n<i>ቅዳሴ · አናፎራ ${g.anaphora}</i>` : "") +
+      (anaphora ? `\n<i>ቅዳሴ · ${esc(anaphora)}</i>` : "") +
       (botLink ? `\n\n<a href="${botLink}">የዕለቱ ወንጌል</a>` : "");
 
     // Telegram rejects reply markup over a few KB, and Amharic percent-encodes
@@ -195,7 +202,7 @@ Deno.serve(async (req) => {
     }
 
     return new Response(JSON.stringify({
-      ref: g.gospel.label, parts: parts.length, sent, dropped,
+      ref: g.gospel.label, feast: g.feast, parts: parts.length, sent, dropped,
       ...(only ? { test_target: only } : {}),
     }), {
       status: 200, headers: { "Content-Type": "application/json" },

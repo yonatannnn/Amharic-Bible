@@ -18,6 +18,7 @@
  */
 import { execFileSync } from 'child_process';
 import { readFileSync, writeFileSync, readdirSync, mkdirSync } from 'fs';
+import { mergeDays, buildMovable, stats as storeStats, SOURCE as BOOK_SOURCE } from './store.mjs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { parseRefs } from '../bible81/src/ref.js';
@@ -286,13 +287,21 @@ for (let m = 1; m <= 13; m++) {
   }
 }
 
+// The printed book overrides the PDF tables where its citations check out
+// against the Bible text, and adds titles, ዘነግህ/ዘሠርክ and the readings that
+// move with ፋሲካ. See store.mjs.
+mergeDays(days);
+const movable = buildMovable();
+
 const out = {
   source: {
     lectionary: 'ethiopianorthodox.org monthly ግጻዌ tables, Ethiopian year 2016 EC',
+    book: BOOK_SOURCE,
     sinksar: 'sinksar/<ethiopian-month>.json',
   },
   keyedBy: 'ethiopian month-day',
   days,
+  movable,
 };
 writeFileSync(join(HERE, 'gitsawe.json'), JSON.stringify(out));
 
@@ -303,6 +312,12 @@ console.log(`  references:       ${refCount}`);
 console.log(`dual dates checked: ${dualChecked}, mismatches: ${dualBad}`);
 console.log(`ስንክሳር: ${sinksarDays} days matched, ${sinksarEntries} commemorations`);
 console.log(`total days in file: ${Object.keys(days).length}`);
+console.log(`book citations verified: ${storeStats.ok}, epistles disambiguated by incipit: ${storeStats.disambiguated}, misprinted starts repaired by incipit: ${storeStats.repaired}`);
+console.log(`  fell back to the PDF: ${storeStats.fellBack}, dropped: ${storeStats.dropped.length}`);
+for (const d of storeStats.dropped) console.log(`    dropped ${d}`);
+console.log(`  book vs PDF disagreements settled for the PDF by incipit: ${storeStats.incipitChosePdf.length}`);
+console.log(`  Qidase Gospel now differs from the PDF on ${storeStats.gospelChanged.length} days`);
+console.log(`movable entries: ${movable.length}`);
 
 // ---- distribute to both apps ------------------------------------------------
 // The Telegram bots bundle their own copy (the Edge Function cannot fetch it

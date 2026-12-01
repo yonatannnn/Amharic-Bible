@@ -32,6 +32,36 @@ export function jdnToEthiopian(jdn: number): EthiopianDate {
 export const gregorianToEthiopian = (y: number, m: number, d: number): EthiopianDate =>
   jdnToEthiopian(gregorianToJDN(y, m, d));
 
+export function ethiopianToJDN(e: EthiopianDate): number {
+  return JD_EPOCH_AMETE_MIHRET + 365 * e.year + Math.floor(e.year / 4) + 30 * e.month + e.day - 31;
+}
+
+/** Gregorian year of a JDN (Fliegel–Van Flandern). */
+export function jdnToGregorianYear(jdn: number): number {
+  const a = jdn + 32044;
+  const b = Math.floor((4 * a + 3) / 146097);
+  const c = a - Math.floor((146097 * b) / 4);
+  const d = Math.floor((4 * c + 3) / 1461);
+  const e = c - Math.floor((1461 * d) / 4);
+  const m = Math.floor((5 * e + 2) / 153);
+  return 100 * b + d - 4800 + Math.floor(m / 10);
+}
+
+/**
+ * ፋሲካ of a Gregorian year as a JDN: Meeus' Julian Easter, which the ባሕረ ሐሳብ
+ * yields too. Mirrors fasikaJDN in supabase/functions/_shared/gitsawe.ts.
+ */
+export function fasikaJDN(year: number): number {
+  const a = year % 4, b = year % 7, c = year % 19;
+  const d = (19 * c + 15) % 30;
+  const e = (2 * a + 4 * b - d + 34) % 7;
+  const month = Math.floor((d + e + 114) / 31);
+  const day = ((d + e + 114) % 31) + 1;
+  const A = Math.floor((14 - month) / 12);
+  const Y = year + 4800 - A, M = month + 12 * A - 3;
+  return day + Math.floor((153 * M + 2) / 5) + 365 * Y + Math.floor(Y / 4) - 32083;
+}
+
 export const ETHIOPIAN_MONTHS = [
   "መስከረም", "ጥቅምት", "ኅዳር", "ታኅሣሥ", "ጥር", "የካቲት", "መጋቢት",
   "ሚያዝያ", "ግንቦት", "ሰኔ", "ሐምሌ", "ነሐሴ", "ጳጉሜን",

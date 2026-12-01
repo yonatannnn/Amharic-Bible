@@ -16,7 +16,7 @@
 // function) while /start, /today and /stop do nothing for anyone.
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-import { todaysGitsawe } from "../_shared/gitsawe.ts";
+import { todaysGitsawe, dayLine } from "../_shared/gitsawe.ts";
 
 const esc = (s: string) =>
   s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -123,7 +123,7 @@ Deno.serve(async (req) => {
           .map((r) => `<b>${r.start === r.end ? r.start : `${r.start}-${r.end}`}</b> ${esc(r.t)}`)
           .join("\n");
         await reply(token, chat.id,
-          `📖 <b>${esc(g.gospel.label)}</b>\n<i>${esc(g.dateLabel)}</i>\n\n${body}`);
+          `📖 <b>${esc(g.gospel.label)}</b>\n<i>${esc(dayLine(g))}</i>\n\n${body}`);
       }
       return new Response("ok");
     }

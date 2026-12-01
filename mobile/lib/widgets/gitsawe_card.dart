@@ -112,6 +112,19 @@ class GitsaweCardState extends State<GitsaweCard> {
                 style: amharic(context, size: 13, weight: FontWeight.w600, color: c.inkFaint)),
           ]),
         ),
+        // Why the day matters: the movable feast that set the readings, else
+        // the book's title (which can list many saints — clamp it).
+        if (d.feast != null || d.title != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 6, 20, 0),
+            child: d.feast != null
+                ? Text(d.feast!,
+                    style: amharic(context, size: 15, weight: FontWeight.w700, color: c.brand))
+                : Text(d.title!,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: amharic(context, size: 13, color: c.inkSoft)),
+          ),
         const SizedBox(height: 16),
         Divider(color: c.line, height: 1),
 
@@ -120,10 +133,10 @@ class GitsaweCardState extends State<GitsaweCard> {
           if (i < readings.length - 1) Divider(color: c.line, height: 1),
         ],
 
-        if (d.anaphora != null)
+        if (d.anaphoraName != null || d.anaphora != null)
           Padding(
             padding: const EdgeInsets.fromLTRB(20, 4, 20, 0),
-            child: Text('ቅዳሴ · አናፎራ ${d.anaphora}',
+            child: Text('ቅዳሴ · ${d.anaphoraName ?? 'አናፎራ ${d.anaphora}'}',
                 style: amharic(context, size: 13, color: c.inkFaint)),
           ),
 

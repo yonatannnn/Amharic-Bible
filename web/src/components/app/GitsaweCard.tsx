@@ -83,15 +83,28 @@ export function GitsaweCard({ data }: { data: TodaysGitsawe }) {
         </span>
       </div>
 
+      {/* Why the day matters: the movable feast that set the readings, else
+          the book's title (which can list many saints — clamp it). */}
+      {data.feast ? (
+        <div className="amharic mt-1.5 text-[0.95em] font-bold text-brand">{data.feast}</div>
+      ) : data.title ? (
+        <div className="amharic mt-1.5 line-clamp-2 text-[0.8em] leading-snug text-ink-soft">
+          {data.title}
+        </div>
+      ) : null}
+
       {readings.map(({ slot, r }, i) => (
         <div key={`${slot}-${r.label}-${i}`} className={i > 0 ? "mt-5 border-t border-line" : ""}>
           <Reading slot={slot} r={r} />
         </div>
       ))}
 
-      {data.anaphora != null && (
+      {(data.anaphoraName || data.anaphora != null) && (
         <div className="amharic mt-3 text-[0.76em] text-ink-faint">
-          ቅዳሴ · አናፎራ <span className="font-semibold text-ink-soft">{data.anaphora}</span>
+          ቅዳሴ ·{" "}
+          <span className="font-semibold text-ink-soft">
+            {data.anaphoraName ?? `አናፎራ ${data.anaphora}`}
+          </span>
         </div>
       )}
 
