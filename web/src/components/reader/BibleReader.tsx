@@ -111,14 +111,21 @@ export function BibleReader() {
     [books],
   );
 
+  // Position in the printed order (1…81) — what the reader sees. b.num is the
+  // stable storage id (1–66 legacy, 67–89 deuterocanon) and is not shown.
+  const position = useMemo(
+    () => new Map(books.map((b, i) => [b.num, i + 1])),
+    [books],
+  );
+
   const filtered = useMemo(() => {
     const f = filter.trim().toLowerCase();
     return f
       ? books.filter(
-          (b) => b.name.toLowerCase().includes(f) || String(b.num).includes(f),
+          (b) => b.name.toLowerCase().includes(f) || String(position.get(b.num)).includes(f),
         )
       : books;
-  }, [books, filter]);
+  }, [books, filter, position]);
 
   return (
     <div className="flex h-[calc(100dvh-0px)] flex-col">
@@ -222,7 +229,7 @@ export function BibleReader() {
                           : "bg-surface-2 text-ink-faint group-hover:text-gold"
                       }`}
                     >
-                      {b.num}
+                      {position.get(b.num)}
                     </span>
                     <span className="amharic text-[15px] font-medium leading-tight">
                       {b.name}

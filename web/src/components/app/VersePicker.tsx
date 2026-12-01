@@ -150,14 +150,14 @@ export function VersePicker({
           </div>
         ) : (
           <ul className="space-y-1">
-            {books.map((b) => (
+            {books.map((b, i) => (
               <li key={b.num}>
                 <button
                   onClick={() => openBook(b)}
                   className="flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left transition hover:bg-surface-2"
                 >
                   <span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg bg-surface-2 text-xs font-bold text-ink-soft">
-                    {b.num}
+                    {i + 1}
                   </span>
                   <span className="amharic font-medium">{b.name}</span>
                 </button>

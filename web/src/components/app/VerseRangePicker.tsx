@@ -71,9 +71,9 @@ export function VerseRangePicker({
             className="amharic flex-1 rounded-lg border border-line bg-surface-2 px-3 py-2 text-sm outline-none"
           >
             <option value="">Book…</option>
-            {books.map((b) => (
+            {books.map((b, i) => (
               <option key={b.num} value={b.num}>
-                {b.num}. {b.name}
+                {i + 1}. {b.name}
               </option>
             ))}
           </select>
