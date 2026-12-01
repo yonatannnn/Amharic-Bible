@@ -279,3 +279,56 @@ export async function todaysGitsawe(when?: EthiopianDate): Promise<TodaysGitsawe
     sinksar: (day.sinksar ?? []).map((s: { title: string }) => s.title),
   };
 }
+
+/* ── message formatting, shared by the daily broadcast and /today ─── */
+
+const esc = (s: string) =>
+  s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+/**
+ * Render verses the way the app does: one verse per line, its real number
+ * bolded in front of the text. Telegram has no superscript, so bold is the
+ * closest marker. A single newline, not a blank line — a blank line between
+ * every verse spreads a 16-verse reading over a whole screen.
+ */
+export const numbered = (verses: Verse[]) => {
+  // Fold the am-2000 "empty verses" (lost verse boundaries: verse N holds
+  // N+1's text) into the verse that carries their text — never print a bare
+  // number with nothing after it.
+  const rows: { start: number; end: number; t: string }[] = [];
+  let start: number | null = null;
+  for (const v of verses) {
+    if (start == null) start = v.n;
+    if (!v.t.trim()) {
+      const last = rows[rows.length - 1];
+      if (last && start === v.n) { last.end = v.n; start = null; }
+    } else {
+      rows.push({ start, end: v.n, t: v.t });
+      start = null;
+    }
+  }
+  return rows
+    .map((r) => `<b>${r.start === r.end ? r.start : `${r.start}-${r.end}`}</b> ${esc(r.t)}`)
+    .join("\n");
+};
+
+// Telegram rejects anything over 4096 characters. The Gospel often runs to the
+// end of a chapter, so split on sentence boundaries rather than truncating —
+// people should get the whole reading, as they would hear it.
+const LIMIT = 3900;
+export function chunk(text: string): string[] {
+  if (text.length <= LIMIT) return [text];
+  const out: string[] = [];
+  let rest = text;
+  while (rest.length > LIMIT) {
+    // Prefer a verse boundary so a number never gets split from its verse.
+    let cut = rest.lastIndexOf("\n", LIMIT);
+    if (cut < LIMIT * 0.5) cut = rest.lastIndexOf("።", LIMIT);
+    if (cut < LIMIT * 0.5) cut = rest.lastIndexOf(" ", LIMIT);
+    if (cut < LIMIT * 0.5) cut = LIMIT;
+    out.push(rest.slice(0, cut + 1).trim());
+    rest = rest.slice(cut + 1).trim();
+  }
+  if (rest) out.push(rest);
+  return out;
+}

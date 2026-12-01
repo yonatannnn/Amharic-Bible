@@ -1,7 +1,7 @@
 // deno test --no-config --allow-env --allow-read supabase/functions/_shared/gitsawe_test.ts
 import { assert, assertEquals } from "jsr:@std/assert@1";
 import {
-  dayLine, ethiopianToJDN, fasikaJDN, gregorianToEthiopian, jdnToEthiopian, movableFor,
+  chunk, dayLine, ethiopianToJDN, numbered, fasikaJDN, gregorianToEthiopian, jdnToEthiopian, movableFor,
 } from "./gitsawe.ts";
 import GITSAWE_DATA from "./gitsawe-data.json" with { type: "json" };
 
@@ -80,4 +80,17 @@ Deno.test("dayLine prefers the feast, shortens long titles", () => {
   assertEquals(dayLine({ dateLabel: "መጋቢት ፩", feast: "ቅድስት (እሑድ)", title: "x" }), "መጋቢት ፩ · ቅድስት (እሑድ)");
   const long = dayLine({ dateLabel: "ኅዳር ፳፪", feast: null, title: "ቆዝሞስ ወድምያኖስ ".repeat(10) });
   assert(long.endsWith(" …") && long.length < 90);
+});
+
+Deno.test("long readings split under Telegram's limit on verse boundaries", () => {
+  const verses = Array.from({ length: 60 }, (_, i) => ({ n: i + 1, t: "ቃል ".repeat(40) + "።" }));
+  const parts = chunk(numbered(verses));
+  assert(parts.length > 1);
+  for (const p of parts) {
+    assert(p.length <= 4096);
+    assert(p.startsWith("<b>"), "each part starts at a verse");
+  }
+  // An empty (merged) verse folds into the previous number, never printed bare.
+  const folded = numbered([{ n: 1, t: "ሀ" }, { n: 2, t: "" }, { n: 3, t: "ለ" }]);
+  assertEquals(folded, "<b>1-2</b> ሀ\n<b>3</b> ለ");
 });

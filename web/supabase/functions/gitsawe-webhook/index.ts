@@ -16,7 +16,7 @@
 // function) while /start, /today and /stop do nothing for anyone.
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-import { todaysGitsawe, dayLine } from "../_shared/gitsawe.ts";
+import { todaysGitsawe, dayLine, numbered, chunk } from "../_shared/gitsawe.ts";
 
 const esc = (s: string) =>
   s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -32,6 +32,23 @@ async function reply(token: string, chatId: number, text: string) {
       disable_web_page_preview: true,
     }),
   });
+}
+
+/**
+ * Today's ወንጌል to one chat, split like the daily broadcast so a long reading
+ * is not rejected by Telegram's 4096-character limit.
+ */
+async function sendToday(token: string, chatId: number) {
+  const g = await todaysGitsawe();
+  if (!g?.gospel) {
+    await reply(token, chatId, "ለዛሬ ወንጌል አልተገኘም።");
+    return;
+  }
+  const parts = chunk(numbered(g.gospel.verses));
+  const header = `📖 <b>${esc(g.gospel.label)}</b>\n<i>${esc(dayLine(g))}</i>\n\n`;
+  for (let i = 0; i < parts.length; i++) {
+    await reply(token, chatId, (i === 0 ? header : "") + parts[i]);
+  }
 }
 
 /**
@@ -101,30 +118,7 @@ Deno.serve(async (req) => {
     }
 
     if (cmd === "today" || cmd === "zare" || cmd === "ዛሬ") {
-      const g = await todaysGitsawe();
-      if (!g?.gospel) {
-        await reply(token, chat.id, "ለዛሬ ወንጌል አልተገኘም።");
-      } else {
-        // Fold lost verse boundaries ("empty verses") into the verse that
-        // carries their text — same as gitsawe-daily's numbered().
-        const rows: { start: number; end: number; t: string }[] = [];
-        let start: number | null = null;
-        for (const v of g.gospel.verses) {
-          if (start == null) start = v.n;
-          if (!v.t.trim()) {
-            const last = rows[rows.length - 1];
-            if (last && start === v.n) { last.end = v.n; start = null; }
-          } else {
-            rows.push({ start, end: v.n, t: v.t });
-            start = null;
-          }
-        }
-        const body = rows
-          .map((r) => `<b>${r.start === r.end ? r.start : `${r.start}-${r.end}`}</b> ${esc(r.t)}`)
-          .join("\n");
-        await reply(token, chat.id,
-          `📖 <b>${esc(g.gospel.label)}</b>\n<i>${esc(dayLine(g))}</i>\n\n${body}`);
-      }
+      await sendToday(token, chat.id);
       return new Response("ok");
     }
 
@@ -140,6 +134,12 @@ Deno.serve(async (req) => {
       "እንኳን ደህና መጡ! 🕊\n\nየየዕለቱን <b>ወንጌል</b> በየቀኑ ጠዋት ይደርስዎታል — " +
       "እንደ ቤተ ክርስቲያናችን ግጻዌ።\n\n" +
       "/today — የዛሬውን አሁን ለማየት\n/stop — ለማቋረጥ");
+    // A newcomer sees what they signed up for at once instead of waiting for
+    // tomorrow's 6 AM send. Only on /start (including deep links such as
+    // "/start promo"), not on every stray message, which also lands here.
+    if (cmd === "start" || cmd.startsWith("start ")) {
+      await sendToday(token, chat.id);
+    }
     return new Response("ok");
   } catch (e) {
     // Always 200: a non-2xx makes Telegram retry the same update forever.
